@@ -22,10 +22,11 @@ Saving is limited to formats with an installed GdkPixbuf encoder. GdkPixbuf save
 
 ## Build dependencies
 
-Debian/Ubuntu packages:
+Debian/Ubuntu packages are installed automatically by `makefile.py` when missing
+(including PNG/GDK Pixbuf runtime support checks). You can also install them manually:
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-3-dev libgdk-pixbuf-2.0-dev libwebp-dev xvfb
+sudo apt install build-essential pkg-config libgtk-3-dev libgdk-pixbuf-2.0-dev libwebp-dev xvfb libpng-dev librsvg2-common
 ```
 
 WebP uses libwebp directly and is available independently of a GdkPixbuf WebP plugin. Optional system GdkPixbuf loader packages provide TIFF and SVG (such as `librsvg2-common` for SVG).
@@ -33,11 +34,11 @@ WebP uses libwebp directly and is available independently of a GdkPixbuf WebP pl
 ## Build and test
 
 ```sh
-make
-make test
+python3 makefile.py build
+python3 makefile.py test
 ```
 
-`make test` compiles the C++17 application and core tests, checks config parsing
+`python3 makefile.py test` compiles the C++17 application and core tests, checks config parsing
 and size validation, then opens and closes the GTK application under Xvfb (or
 the active X display if `xvfb-run` is unavailable) as a GUI smoke test. CMake
 users may also configure with
@@ -45,11 +46,13 @@ users may also configure with
 To launch:
 
 ```sh
+python3 makefile.py run
+# or
 build/GnuChanImageViewer [image-or-directory ...]
 ```
 
 To install into the configured system prefix:
 
 ```sh
-sudo make install
+python3 makefile.py install
 ```

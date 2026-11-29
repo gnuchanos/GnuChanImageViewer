@@ -7,7 +7,10 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <sstream>
 #include <string>
+#include <initializer_list>
+#include <tuple>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -26,6 +29,10 @@ struct Viewer {
     std::size_t index = 0;
     int window_width = 1100;
     int window_height = 760;
+    std::string color_bg = "#1a0b2e";
+    std::string color_panel = "#241033";
+    std::string color_text = "#e0c3fc";
+    std::string color_accent = "#c77dff";
     guint animation_timer = 0;
     guint slideshow_timer = 0;
     bool fit = true;
@@ -110,7 +117,59 @@ bool load_user_settings(Viewer* viewer, std::string& error) {
         }
         *field.value = parsed;
     }
+    const struct { const char* key; std::string* value; } cfields[] = {
+        {"Background", &viewer->color_bg}, {"Panel", &viewer->color_panel},
+        {"Text", &viewer->color_text}, {"Accent", &viewer->color_accent},
+    };
+    for (const auto& f : cfields) {
+        GError* e = nullptr;
+        char* v = g_key_file_get_string(key_file, "General", f.key, &e);
+        if (v) { *f.value = v; g_free(v); }
+        g_clear_error(&e);
+    }
     g_key_file_unref(key_file);
+    /* Centralized GnuChanSettings ThemeColor override */
+    {
+        struct P { const char *name; const char *bg; const char *panel; const char *text; const char *accent; };
+        static const P presets[] = {
+            {"Purple","#1a0b2e","#241033","#e0c3fc","#c77dff"},
+            {"Black","#101010","#202020","#f5f5f5","#c4c4c4"},
+            {"White","#ffffff","#e8e8e8","#171717","#414141"},
+            {"Gray","#101010","#202020","#f5f5f5","#a0a0a0"},
+            {"Blue","#161e27","#27323f","#ebf0f5","#55a5ff"},
+            {"Green","#17231a","#28382c","#ebf2ed","#5bd27a"},
+            {"Orange","#271e16","#3f3127","#f5efeb","#ff9c52"},
+            {"Yellow","#252214","#3b3623","#f4f2e9","#e7c43c"},
+            {"Red","#27181a","#3f292c","#f5eced","#ff6678"},
+            {"Pink","#271a20","#3f2c35","#f5edf1","#ff78b7"},
+        };
+        const char *xdg = g_getenv("XDG_CONFIG_HOME");
+        const char *home = g_get_home_dir();
+        std::string sys;
+        if (xdg && *xdg) sys = std::string(xdg) + "/GnuChanSettings/system.conf";
+        else sys = std::string(home ? home : "") + "/.config/GnuChanSettings/system.conf";
+        gchar *contents = nullptr; gsize len = 0;
+        if (g_file_get_contents(sys.c_str(), &contents, &len, nullptr)) {
+            std::string name = "Purple";
+            std::istringstream iss(std::string(contents, len));
+            std::string line;
+            while (std::getline(iss, line)) {
+                auto pos = line.find("ThemeColor");
+                if (pos == std::string::npos) continue;
+                auto eq = line.find('=', pos);
+                if (eq == std::string::npos) continue;
+                std::string v = line.substr(eq + 1);
+                while (!v.empty() && (v.front()==' '||v.front()=='\t'||v.front()=='"'||v.front()=='\'')) v.erase(v.begin());
+                while (!v.empty() && (v.back()==' '||v.back()=='\t'||v.back()=='\r'||v.back()=='\n'||v.back()=='"'||v.back()=='\''||v.back()=='#'||v.back()==';')) v.pop_back();
+                if (!v.empty()) name = v;
+                break;
+            }
+            g_free(contents);
+            for (const auto &pr : presets) {
+                if (name == pr.name) { viewer->color_bg=pr.bg; viewer->color_panel=pr.panel; viewer->color_text=pr.text; viewer->color_accent=pr.accent; break; }
+            }
+        }
+    }
     viewer->window_width = width;
     viewer->window_height = height;
     return true;
@@ -743,13 +802,6 @@ gboolean key_press(GtkWidget*, GdkEventKey* event, gpointer data) {
     }
 }
 
-GtkWidget* button(const char* label, const char* tooltip, GCallback callback, Viewer* viewer) {
-    GtkWidget* result = gtk_button_new_with_label(label);
-    gtk_widget_set_tooltip_text(result, tooltip);
-    g_signal_connect(result, "clicked", callback, viewer);
-    return result;
-}
-
 void on_open(GtkWidget*, gpointer data) { open_file(static_cast<Viewer*>(data)); }
 void on_folder(GtkWidget*, gpointer data) { open_directory(static_cast<Viewer*>(data)); }
 void on_previous(GtkWidget*, gpointer data) { navigate(static_cast<Viewer*>(data), -1); }
@@ -790,6 +842,50 @@ void add_menu(Viewer* viewer, GtkWidget* bar, const char* title,
     gtk_menu_shell_append(GTK_MENU_SHELL(bar), root);
 }
 
+static void apply_viewer_theme(Viewer* viewer) {
+    GtkCssProvider* p = gtk_css_provider_new();
+    std::string css =
+        "* { background-image: none; box-shadow: none; text-shadow: none; border-image: none; -gtk-icon-shadow: none; }"
+        "window, .background { background-color: " + viewer->color_bg + "; color: " + viewer->color_text + "; }"
+        "box, grid, paned, scrolledwindow, viewport, frame, notebook, stack, eventbox, layout, .view { background-color: transparent; color: " + viewer->color_text + "; }"
+        "menubar { background-color: " + viewer->color_panel + "; color: " + viewer->color_text + "; border-bottom: 1px solid " + viewer->color_accent + "; padding: 2px; }"
+        "menubar menuitem, menubar menuitem label { background-color: transparent; color: " + viewer->color_text + "; padding: 2px 6px; }"
+        "menu, .menu, popover, popover.background { background-color: " + viewer->color_panel + "; color: " + viewer->color_text + "; border: 1px solid " + viewer->color_accent + "; }"
+        "menuitem { background-color: transparent; color: " + viewer->color_text + "; padding: 4px 8px; }"
+        "menuitem:hover, menuitem:hover label { background-color: " + viewer->color_accent + "; color: " + viewer->color_bg + "; }"
+        "label { color: " + viewer->color_text + "; background-color: transparent; }"
+        "#toolbox, #toolbox viewport, #toolbox box { background-color: " + viewer->color_panel + "; }"
+        "#right-dock, #right-dock viewport, #right-dock box, #right-dock scrolledwindow { background-color: " + viewer->color_panel + "; }"
+        "frame { border: none; margin: 0 0 6px 0; }"
+        "frame > border { border: 1px solid " + viewer->color_accent + "; border-radius: 6px; background-color: " + viewer->color_bg + "; padding: 4px; }"
+        "frame > label { color: " + viewer->color_accent + "; font-weight: 700; font-size: 11px; padding: 0 6px; background-color: " + viewer->color_panel + "; }"
+        "button { background-color: " + viewer->color_bg + "; color: " + viewer->color_text + "; border: 1px solid " + viewer->color_accent + "; border-radius: 4px; padding: 4px 6px; min-height: 0; }"
+        "button label { color: inherit; background-color: transparent; font-size: 11px; }"
+        "button:hover { background-color: " + viewer->color_accent + "; color: " + viewer->color_bg + "; }"
+        "button:hover label { color: " + viewer->color_bg + "; }"
+        "button:active { background-color: " + viewer->color_text + "; color: " + viewer->color_bg + "; }"
+        "#statusbar { background-color: " + viewer->color_panel + "; color: " + viewer->color_text + "; padding: 6px 10px; border-top: 1px solid " + viewer->color_accent + "; font-size: 12px; }"
+        "#canvas-frame { background-color: " + viewer->color_bg + "; }"
+        "#canvas-frame, #canvas-frame > * { background-color: " + viewer->color_bg + "; }"
+        "paned > separator { background-color: " + viewer->color_accent + "; min-width: 1px; min-height: 1px; }"
+        "scrolledwindow { background-color: transparent; }"
+        "#dock-title { font-weight: 700; font-size: 12px; color: " + viewer->color_accent + "; padding: 4px 2px; }"
+        "#section-hint { font-size: 10px; color: " + viewer->color_text + "; opacity: 0.8; }"
+        "tooltip, tooltip * { background-color: " + viewer->color_panel + "; color: " + viewer->color_text + "; border: 1px solid " + viewer->color_accent + "; }";
+    gtk_css_provider_load_from_data(p, css.c_str(), -1, nullptr);
+    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
+        GTK_STYLE_PROVIDER(p), GTK_STYLE_PROVIDER_PRIORITY_USER);
+    g_object_unref(p);
+}
+
+static GtkWidget* toolbox_button(const char* label, const char* tooltip, GCallback cb, Viewer* v) {
+    GtkWidget* b = gtk_button_new_with_label(label);
+    gtk_widget_set_tooltip_text(b, tooltip);
+    gtk_widget_set_halign(b, GTK_ALIGN_FILL);
+    g_signal_connect(b, "clicked", cb, v);
+    return b;
+}
+
 GtkWidget* create_window(Viewer* viewer) {
     viewer->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(viewer->window), "GnuChan Image Viewer");
@@ -798,30 +894,28 @@ GtkWidget* create_window(Viewer* viewer) {
     g_signal_connect(viewer->window, "destroy", G_CALLBACK(gtk_main_quit), nullptr);
     g_signal_connect(viewer->window, "key-press-event", G_CALLBACK(key_press), viewer);
 
-    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(viewer->window), root);
 
     GtkWidget* menu_bar = gtk_menu_bar_new();
     add_menu(viewer, menu_bar, "File", {
-        {"Open image…  Ctrl+O", G_CALLBACK(on_open)},
-        {"Open directory…", G_CALLBACK(on_folder)},
-        {"Save As…  Ctrl+S", G_CALLBACK(on_save)},
-        {"Rename…", G_CALLBACK(on_rename)},
-        {"Delete…", G_CALLBACK(on_delete)},
-        {"Quit", G_CALLBACK(gtk_main_quit)}
+        {"Open image  Ctrl+O", G_CALLBACK(on_open)},
+        {"Open folder", G_CALLBACK(on_folder)},
+        {"Save as  Ctrl+S", G_CALLBACK(on_save)},
+        {"Quit  Esc", G_CALLBACK(gtk_main_quit)}
     });
     add_menu(viewer, menu_bar, "View", {
-        {"Previous image  ←", G_CALLBACK(on_previous)},
         {"Next image  →", G_CALLBACK(on_next)},
+        {"Previous image  ←", G_CALLBACK(on_previous)},
         {"Zoom in  +", G_CALLBACK(on_zoom_in)},
-        {"Zoom out  −", G_CALLBACK(on_zoom_out)},
+        {"Zoom out  -", G_CALLBACK(on_zoom_out)},
         {"Fit to window  0", G_CALLBACK(on_fit)},
-        {"Fullscreen  F11", G_CALLBACK(on_fullscreen)},
-        {"Toggle metadata  i", G_CALLBACK(on_info)},
-        {"Slideshow  Space", G_CALLBACK(on_slideshow)}
+        {"Slideshow  Space", G_CALLBACK(on_slideshow)},
+        {"Image info  i", G_CALLBACK(on_info)},
+        {"Fullscreen  F11", G_CALLBACK(on_fullscreen)}
     });
     add_menu(viewer, menu_bar, "Edit", {
-        {"Rotate clockwise  r", G_CALLBACK(on_rotate_right)},
+        {"Rotate clockwise  Shift+R", G_CALLBACK(on_rotate_right)},
         {"Rotate counter-clockwise  R", G_CALLBACK(on_rotate_left)},
         {"Flip horizontal  h", G_CALLBACK(on_flip_h)},
         {"Flip vertical  v", G_CALLBACK(on_flip_v)},
@@ -831,42 +925,83 @@ GtkWidget* create_window(Viewer* viewer) {
     });
     gtk_box_pack_start(GTK_BOX(root), menu_bar, FALSE, FALSE, 0);
 
-    GtkWidget* toolbar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-    GtkWidget* row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
-    GtkWidget* row2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
-    const struct { const char* label; const char* tip; GCallback callback; } first[] = {
-        {"Open", "Open image (Ctrl+O)", G_CALLBACK(on_open)},
-        {"Folder", "Open image directory", G_CALLBACK(on_folder)},
-        {"‹", "Previous image", G_CALLBACK(on_previous)},
-        {"›", "Next image", G_CALLBACK(on_next)},
-        {"Fit", "Fit image to window (0)", G_CALLBACK(on_fit)},
-        {"−", "Zoom out (-)", G_CALLBACK(on_zoom_out)},
-        {"+", "Zoom in (+)", G_CALLBACK(on_zoom_in)},
-        {"Slideshow", "Start or stop slideshow (Space)", G_CALLBACK(on_slideshow)},
-        {"Info", "Toggle image metadata (i)", G_CALLBACK(on_info)},
-        {"Fullscreen", "Toggle fullscreen (F11)", G_CALLBACK(on_fullscreen)}
-    };
-    for (const auto& entry : first)
-        gtk_box_pack_start(GTK_BOX(row1), button(entry.label, entry.tip, entry.callback, viewer), FALSE, FALSE, 0);
-    const struct { const char* label; const char* tip; GCallback callback; } second[] = {
-        {"Rotate L", "Rotate counter-clockwise (Shift+R)", G_CALLBACK(on_rotate_left)},
-        {"Rotate R", "Rotate clockwise (R)", G_CALLBACK(on_rotate_right)},
-        {"Flip H", "Flip horizontally (H)", G_CALLBACK(on_flip_h)},
-        {"Flip V", "Flip vertically (V)", G_CALLBACK(on_flip_v)},
-        {"Crop", "Select and apply crop (C, then Enter)", G_CALLBACK(on_crop)},
-        {"Save As", "Save edited pixels (Ctrl+S)", G_CALLBACK(on_save)},
-        {"Copy", "Copy image to clipboard (Ctrl+C)", G_CALLBACK(on_copy)},
-        {"Wallpaper", "Set as desktop wallpaper", G_CALLBACK(on_wallpaper)},
-        {"Rename", "Rename current file", G_CALLBACK(on_rename)},
-        {"Delete", "Permanently delete current file", G_CALLBACK(on_delete)}
-    };
-    for (const auto& entry : second)
-        gtk_box_pack_start(GTK_BOX(row2), button(entry.label, entry.tip, entry.callback, viewer), FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), row1, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), row2, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(root), toolbar, FALSE, FALSE, 0);
+    GtkWidget* main_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_pack_start(GTK_BOX(root), main_paned, TRUE, TRUE, 0);
 
-    GtkWidget* content = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    /* Left toolbox - categorized, GIMP-like */
+    GtkWidget* toolbox_outer = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(toolbox_outer), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_name(toolbox_outer, "toolbox");
+    gtk_widget_set_size_request(toolbox_outer, 220, -1);
+    GtkWidget* toolbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_container_set_border_width(GTK_CONTAINER(toolbox), 8);
+    gtk_container_add(GTK_CONTAINER(toolbox_outer), toolbox);
+
+    GtkWidget* tb_title = gtk_label_new("TOOLBOX");
+    gtk_widget_set_name(tb_title, "dock-title");
+    gtk_label_set_xalign(GTK_LABEL(tb_title), 0.0);
+    gtk_box_pack_start(GTK_BOX(toolbox), tb_title, FALSE, FALSE, 2);
+
+    auto add_section = [&](const char* title, std::initializer_list<std::tuple<const char*,const char*,GCallback>> items) {
+        GtkWidget* frame = gtk_frame_new(title);
+        gtk_box_pack_start(GTK_BOX(toolbox), frame, FALSE, FALSE, 0);
+        GtkWidget* grid = gtk_grid_new();
+        gtk_container_set_border_width(GTK_CONTAINER(grid), 6);
+        gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+        gtk_grid_set_column_spacing(GTK_GRID(grid), 4);
+        gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
+        gtk_container_add(GTK_CONTAINER(frame), grid);
+        int i = 0;
+        for (auto &it : items) {
+            const char* l; const char* tip; GCallback cb;
+            std::tie(l, tip, cb) = it;
+            GtkWidget* b = toolbox_button(l, tip, cb, viewer);
+            gtk_grid_attach(GTK_GRID(grid), b, i % 2, i / 2, 1, 1);
+            ++i;
+        }
+    };
+
+    add_section("File", {
+        {"Open","Open image (Ctrl+O)",G_CALLBACK(on_open)},
+        {"Folder","Open folder",G_CALLBACK(on_folder)},
+        {"Save As","Save edited image (Ctrl+S)",G_CALLBACK(on_save)},
+        {"Rename","Rename file",G_CALLBACK(on_rename)},
+        {"Delete","Delete file",G_CALLBACK(on_delete)},
+    });
+    add_section("Navigate", {
+        {"Prev","Previous image",G_CALLBACK(on_previous)},
+        {"Next","Next image",G_CALLBACK(on_next)},
+        {"Slideshow","Toggle slideshow (Space)",G_CALLBACK(on_slideshow)},
+    });
+    add_section("View", {
+        {"Zoom +","Zoom in (+)",G_CALLBACK(on_zoom_in)},
+        {"Zoom -","Zoom out (-)",G_CALLBACK(on_zoom_out)},
+        {"Fit","Fit to window (0)",G_CALLBACK(on_fit)},
+        {"Info","Toggle info dock (i)",G_CALLBACK(on_info)},
+        {"Fullscreen","Toggle fullscreen (F11)",G_CALLBACK(on_fullscreen)},
+    });
+    add_section("Transform", {
+        {"Rotate L","Rotate left",G_CALLBACK(on_rotate_left)},
+        {"Rotate R","Rotate right",G_CALLBACK(on_rotate_right)},
+        {"Flip H","Flip horizontal",G_CALLBACK(on_flip_h)},
+        {"Flip V","Flip vertical",G_CALLBACK(on_flip_v)},
+        {"Crop","Crop selection (C)",G_CALLBACK(on_crop)},
+    });
+    add_section("Share / Output", {
+        {"Copy","Copy to clipboard (Ctrl+C)",G_CALLBACK(on_copy)},
+        {"Wallpaper","Set as wallpaper",G_CALLBACK(on_wallpaper)},
+    });
+
+    gtk_paned_pack1(GTK_PANED(main_paned), toolbox_outer, FALSE, FALSE);
+
+    /* Center canvas + right dock */
+    GtkWidget* right_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_paned_pack2(GTK_PANED(main_paned), right_paned, TRUE, FALSE);
+
+    GtkWidget* canvas_frame = gtk_event_box_new();
+    gtk_widget_set_name(canvas_frame, "canvas-frame");
+    gtk_widget_set_hexpand(canvas_frame, TRUE);
+    gtk_widget_set_vexpand(canvas_frame, TRUE);
     viewer->drawing = gtk_drawing_area_new();
     gtk_widget_set_hexpand(viewer->drawing, TRUE);
     gtk_widget_set_vexpand(viewer->drawing, TRUE);
@@ -878,34 +1013,63 @@ GtkWidget* create_window(Viewer* viewer) {
     gtk_drag_dest_set(viewer->drawing, GTK_DEST_DEFAULT_ALL, nullptr, 0, GDK_ACTION_COPY);
     gtk_drag_dest_add_uri_targets(viewer->drawing);
     g_signal_connect(viewer->drawing, "drag-data-received", G_CALLBACK(dropped), viewer);
-    gtk_paned_pack1(GTK_PANED(content), viewer->drawing, TRUE, FALSE);
+    gtk_container_add(GTK_CONTAINER(canvas_frame), viewer->drawing);
+    gtk_paned_pack1(GTK_PANED(right_paned), canvas_frame, TRUE, FALSE);
 
-    viewer->info = gtk_scrolled_window_new(nullptr, nullptr);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(viewer->info), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_size_request(viewer->info, 250, -1);
-    viewer->info_text = gtk_label_new(nullptr);
+    /* Right dock */
+    GtkWidget* dock = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_name(dock, "right-dock");
+    gtk_widget_set_size_request(dock, 270, -1);
+    gtk_container_set_border_width(GTK_CONTAINER(dock), 8);
+
+    GtkWidget* dock_title = gtk_label_new("PANELS");
+    gtk_widget_set_name(dock_title, "dock-title");
+    gtk_label_set_xalign(GTK_LABEL(dock_title), 0.0);
+    gtk_box_pack_start(GTK_BOX(dock), dock_title, FALSE, FALSE, 2);
+
+    GtkWidget* info_frame = gtk_frame_new("Image Info");
+    gtk_box_pack_start(GTK_BOX(dock), info_frame, TRUE, TRUE, 0);
+    GtkWidget* info_scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(info_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_hexpand(info_scroll, TRUE);
+    gtk_widget_set_vexpand(info_scroll, TRUE);
+    gtk_container_add(GTK_CONTAINER(info_frame), info_scroll);
+
+    viewer->info_text = gtk_label_new("No image loaded.\n\nOpen an image to see metadata.");
     gtk_label_set_xalign(GTK_LABEL(viewer->info_text), 0.0);
     gtk_label_set_yalign(GTK_LABEL(viewer->info_text), 0.0);
     gtk_label_set_line_wrap(GTK_LABEL(viewer->info_text), TRUE);
     gtk_label_set_selectable(GTK_LABEL(viewer->info_text), TRUE);
-    gtk_widget_set_margin_start(viewer->info_text, 10);
-    gtk_widget_set_margin_end(viewer->info_text, 10);
-    gtk_widget_set_margin_top(viewer->info_text, 10);
-    gtk_container_add(GTK_CONTAINER(viewer->info), viewer->info_text);
-    gtk_paned_pack2(GTK_PANED(content), viewer->info, FALSE, FALSE);
-    gtk_widget_hide(viewer->info);
-    gtk_box_pack_start(GTK_BOX(root), content, TRUE, TRUE, 0);
+    gtk_widget_set_margin_start(viewer->info_text, 8);
+    gtk_widget_set_margin_end(viewer->info_text, 8);
+    gtk_widget_set_margin_top(viewer->info_text, 8);
+    gtk_widget_set_margin_bottom(viewer->info_text, 8);
+    gtk_container_add(GTK_CONTAINER(info_scroll), viewer->info_text);
+
+    GtkWidget* hint = gtk_label_new("Tip: drag & drop an image onto the canvas. Press i to toggle this panel.");
+    gtk_widget_set_name(hint, "section-hint");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0);
+    gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
+    gtk_box_pack_start(GTK_BOX(dock), hint, FALSE, FALSE, 4);
+
+    gtk_paned_pack2(GTK_PANED(right_paned), dock, FALSE, FALSE);
+    viewer->info = dock; /* toggle_info shows/hides right dock */
 
     viewer->status = gtk_label_new("Open an image, or drop one into the window");
+    gtk_widget_set_name(viewer->status, "statusbar");
     gtk_label_set_xalign(GTK_LABEL(viewer->status), 0.0);
-    gtk_widget_set_margin_start(viewer->status, 8);
-    gtk_box_pack_start(GTK_BOX(root), viewer->status, FALSE, FALSE, 3);
+    gtk_box_pack_start(GTK_BOX(root), viewer->status, FALSE, FALSE, 0);
+
+    apply_viewer_theme(viewer);
     return viewer->window;
 }
 
 }  // namespace
 
+#include "gnuchan_lang.h"
+
 int main(int argc, char** argv) {
+    gnuchan_lang_init();
     const bool smoke_test = argc > 1 && std::string(argv[1]) == "--smoke-test";
     Viewer viewer;
     std::string config_error;
@@ -928,7 +1092,7 @@ int main(int argc, char** argv) {
     gtk_init(&argc, &argv);
     create_window(&viewer);
     gtk_widget_show_all(viewer.window);
-    gtk_widget_hide(viewer.info);
+    /* dock visible by default for GIMP-like layout */
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--smoke-test") continue;
         const fs::path path(argv[i]);
